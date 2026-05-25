@@ -11,6 +11,23 @@ import Foundation
 // ConnStateDelegate implementation below assumes single-threaded access
 // to `connectContinuation`.
 //
+// **MainActor isolation (PR #19).** This class is `@MainActor`-isolated
+// because the SDK's `KBeacon.connectEnhanced` calls
+// `Timer.scheduledTimer(...)` synchronously for its 20s connect-timeout
+// safety net. `Timer.scheduledTimer` adds the timer to
+// `RunLoop.current` of whatever thread called it. Without MainActor
+// isolation, this class's async methods run on the cooperative thread
+// pool (Swift 5.9 strict-concurrency: async methods on non-isolated
+// classes do NOT inherit the @MainActor caller). The timer ends up on
+// a background thread's runloop that nothing pumps — it never fires.
+// The SDK's safety net is silently dead and any hang in the connect
+// chain becomes a forever-hang (no Connecting → Connected, no
+// Connecting → Disconnecting/ConnTimeout). KKM's own demo doesn't hit
+// this because UIKit callbacks (tap on row → connect) are always on
+// the main thread. Annotating @MainActor here forces our async methods
+// to run on main thread, so the SDK's timers land on `RunLoop.main`
+// and fire correctly.
+//
 // Swift 6 strict-concurrency: kbeaconlib2 is imported `@preconcurrency`
 // since the SDK predates Sendable annotations. The boundary types we
 // pass across `async` boundaries — `SensorInfo`, `RecordPage`, `Reading`
@@ -29,6 +46,7 @@ import Foundation
 //     SDK defaults syncUtcTime=true and readSensorPara=false, both wrong for us)
 //   • KBSensorType.HTHumidity (Int = 0x2)
 //   • End-of-data via INVALID_DATA_RECORD_POS sentinel on rsp.readDataNextPos
+@MainActor
 final class KBeaconBridge: NSObject {
     enum BridgeError: Error, CustomStringConvertible {
         case requestRejected
@@ -221,18 +239,52 @@ final class KBeaconBridge: NSObject {
 }
 
 extension KBeaconBridge: ConnStateDelegate {
-    func onConnStateChange(_ beacon: KBeacon, state: KBConnState, evt: KBConnEvtReason) {
-        let macForLog = beacon.mac ?? "?"
+    // `ConnStateDelegate` is an SDK protocol; methods are called on the
+    // SDK's CB queue (main, since `KBeaconsMgr` passes `queue: nil`).
+    // The class is `@MainActor` but the @objc/SDK calling convention
+    // doesn't carry actor isolation — mark `nonisolated` and hop to
+    // MainActor explicitly, same pattern as `BleDiagnosticScanner` and
+    // `BluetoothPermissionGate`. Capture only Sendable values (Int raw
+    // values + Strings) before the hop, never the non-Sendable SDK
+    // enums or the KBeacon reference itself.
+    nonisolated func onConnStateChange(_ beacon: KBeacon, state: KBConnState, evt: KBConnEvtReason) {
+        let stateRaw = state.rawValue
+        let evtRaw = evt.rawValue
         let stateStr = String(describing: state)
         let evtStr = String(describing: evt)
+        let macForLog = beacon.mac ?? "?"
         BleDiagnosticScanner.log("bridge[\(macForLog)] onConnStateChange state=\(stateStr) evt=\(evtStr)")
+
+        Task { @MainActor in
+            self.handleConnStateChange(
+                stateRaw: stateRaw,
+                evtRaw: evtRaw,
+                evtDescription: evtStr,
+                macForLog: macForLog
+            )
+        }
+    }
+
+    /// Runs on `MainActor` after the Task hop in `onConnStateChange`.
+    /// All accesses to `connectContinuation` are serialised by the
+    /// actor, so the resume bookkeeping is race-free.
+    private func handleConnStateChange(
+        stateRaw: Int,
+        evtRaw: Int,
+        evtDescription: String,
+        macForLog: String
+    ) {
+        guard let state = KBConnState(rawValue: stateRaw) else {
+            BleDiagnosticScanner.log("bridge[\(macForLog)]   (unknown state rawValue=\(stateRaw))")
+            return
+        }
 
         guard let cont = connectContinuation else {
             // Post-connect state change (e.g. unexpected disconnect during a
             // read). The in-flight read's callback will fire with an error;
             // we just log for visibility here.
             BleDiagnosticScanner.log("bridge[\(macForLog)]   (post-connect, no continuation)")
-            print("[KBeaconBridge] post-connect state=\(state.rawValue) evt=\(evt.rawValue)")
+            print("[KBeaconBridge] post-connect state=\(stateRaw) evt=\(evtRaw)")
             return
         }
 
@@ -246,12 +298,10 @@ extension KBeaconBridge: ConnStateDelegate {
             cont.resume(returning: ())
         case .Disconnecting, .Disconnected:
             connectContinuation = nil
-            // Capture the reason as a String at the failure site so the
-            // SDK enum type doesn't cross the `async` boundary.
-            cont.resume(throwing: BridgeError.connectFailed(reason: String(describing: evt)))
+            cont.resume(throwing: BridgeError.connectFailed(reason: evtDescription))
         @unknown default:
             connectContinuation = nil
-            cont.resume(throwing: BridgeError.connectFailed(reason: String(describing: evt)))
+            cont.resume(throwing: BridgeError.connectFailed(reason: evtDescription))
         }
     }
 }
