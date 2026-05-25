@@ -123,7 +123,6 @@ final class KBeaconBridge: NSObject {
         // front so callers throw rather than hang.
         let timeoutSec = Double(timeoutMs) / 1000.0
         guard password.count >= 8, password.count <= 16, timeoutSec > 3.0 else {
-            BleDiagnosticScanner.log("bridge ABORT: precondition (pwLen=\(password.count) timeoutSec=\(timeoutSec))")
             throw BridgeError.requestRejected
         }
 
@@ -134,9 +133,6 @@ final class KBeaconBridge: NSObject {
         para.readTriggerPara = false
         para.readSlotPara = false
 
-        let macForLog = beacon.mac ?? "?"
-        BleDiagnosticScanner.log("bridge[\(macForLog)] calling connectEnhanced (pwLen=\(password.count) timeoutSec=\(timeoutSec))")
-
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             self.connectContinuation = cont
             let accepted = beacon.connectEnhanced(
@@ -145,7 +141,6 @@ final class KBeaconBridge: NSObject {
                 connPara: para,
                 delegate: self
             )
-            BleDiagnosticScanner.log("bridge[\(macForLog)] connectEnhanced returned: \(accepted)")
             if !accepted {
                 self.connectContinuation = nil
                 cont.resume(throwing: BridgeError.requestRejected)
@@ -243,70 +238,23 @@ extension KBeaconBridge: ConnStateDelegate {
     // SDK's CB queue (main, since `KBeaconsMgr` passes `queue: nil`).
     // The class is `@MainActor` but the @objc/SDK calling convention
     // doesn't carry actor isolation — mark `nonisolated` and hop to
-    // MainActor explicitly, same pattern as `BleDiagnosticScanner` and
+    // MainActor explicitly, same pattern as `KBeaconRawScanner` and
     // `BluetoothPermissionGate`. Capture only Sendable values (Int raw
-    // values + Strings) before the hop, never the non-Sendable SDK
-    // enums or the KBeacon reference itself.
+    // values) before the hop, never the non-Sendable SDK enums or the
+    // KBeacon reference itself.
     nonisolated func onConnStateChange(_ beacon: KBeacon, state: KBConnState, evt: KBConnEvtReason) {
         let stateRaw = state.rawValue
         let evtRaw = evt.rawValue
-        let stateName = Self.stateName(rawValue: stateRaw)
-        let evtName = Self.evtName(rawValue: evtRaw)
-        let macForLog = beacon.mac ?? "?"
-        BleDiagnosticScanner.log("bridge[\(macForLog)] onConnStateChange state=\(stateName)(\(stateRaw)) evt=\(evtName)(\(evtRaw))")
-
         Task { @MainActor in
-            self.handleConnStateChange(
-                stateRaw: stateRaw,
-                evtRaw: evtRaw,
-                evtDescription: "\(evtName)(\(evtRaw))",
-                macForLog: macForLog
-            )
-        }
-    }
-
-    /// Decode `KBConnState.rawValue` to its case name for the
-    /// diagnostic log. Verified against PR #19 evidence (state=1 →
-    /// `Connecting`, state=2 → `Disconnecting`); other names derived
-    /// from the SDK source. Plain `default:` (not `@unknown default`)
-    /// because KBConnState is `@objc` non-frozen and Swift's strict
-    /// exhaustiveness check would warn on @unknown coverage of
-    /// partial enums.
-    nonisolated static func stateName(rawValue raw: Int) -> String {
-        guard let state = KBConnState(rawValue: raw) else { return "raw" }
-        switch state {
-        case .Connecting:    return "Connecting"
-        case .Connected:     return "Connected"
-        case .Disconnecting: return "Disconnecting"
-        case .Disconnected:  return "Disconnected"
-        default:             return "rawUnknown"
-        }
-    }
-
-    /// Decode `KBConnEvtReason.rawValue` to its case name. Only the
-    /// SDK cases we've observed or expect are listed; anything else
-    /// falls through to `rawUnknown(N)`. Verified against PR #19
-    /// evidence (evt=0 → `ConnNull`, evt=2 → `ConnTimeout`).
-    nonisolated static func evtName(rawValue raw: Int) -> String {
-        guard let evt = KBConnEvtReason(rawValue: raw) else { return "raw" }
-        switch evt {
-        case .ConnNull:    return "ConnNull"
-        case .ConnTimeout: return "ConnTimeout"
-        default:           return "rawUnknown"
+            self.handleConnStateChange(stateRaw: stateRaw, evtRaw: evtRaw)
         }
     }
 
     /// Runs on `MainActor` after the Task hop in `onConnStateChange`.
     /// All accesses to `connectContinuation` are serialised by the
     /// actor, so the resume bookkeeping is race-free.
-    private func handleConnStateChange(
-        stateRaw: Int,
-        evtRaw: Int,
-        evtDescription: String,
-        macForLog: String
-    ) {
+    private func handleConnStateChange(stateRaw: Int, evtRaw: Int) {
         guard let state = KBConnState(rawValue: stateRaw) else {
-            BleDiagnosticScanner.log("bridge[\(macForLog)]   (unknown state rawValue=\(stateRaw))")
             return
         }
 
@@ -314,7 +262,6 @@ extension KBeaconBridge: ConnStateDelegate {
             // Post-connect state change (e.g. unexpected disconnect during a
             // read). The in-flight read's callback will fire with an error;
             // we just log for visibility here.
-            BleDiagnosticScanner.log("bridge[\(macForLog)]   (post-connect, no continuation)")
             print("[KBeaconBridge] post-connect state=\(stateRaw) evt=\(evtRaw)")
             return
         }
@@ -329,10 +276,27 @@ extension KBeaconBridge: ConnStateDelegate {
             cont.resume(returning: ())
         case .Disconnecting, .Disconnected:
             connectContinuation = nil
-            cont.resume(throwing: BridgeError.connectFailed(reason: evtDescription))
+            cont.resume(throwing: BridgeError.connectFailed(reason: Self.evtName(rawValue: evtRaw)))
         @unknown default:
             connectContinuation = nil
-            cont.resume(throwing: BridgeError.connectFailed(reason: evtDescription))
+            cont.resume(throwing: BridgeError.connectFailed(reason: Self.evtName(rawValue: evtRaw)))
+        }
+    }
+
+    /// Map `KBConnEvtReason.rawValue` to a user-readable case name for
+    /// `BridgeError.connectFailed(reason:)`. `String(describing:)` on
+    /// @objc enums produces `"KBConnEvtReason(rawValue: 2)"` which is
+    /// unhelpful in a row's error label. Listed cases are the SDK
+    /// values we've observed (verified during the BLE bring-up); the
+    /// `default:` catches anything else with a raw fallback. Plain
+    /// `default:` (not `@unknown default`) because `KBConnEvtReason`
+    /// is `@objc` non-frozen.
+    nonisolated static func evtName(rawValue raw: Int) -> String {
+        guard let evt = KBConnEvtReason(rawValue: raw) else { return "evt=\(raw)" }
+        switch evt {
+        case .ConnNull:    return "ConnNull"
+        case .ConnTimeout: return "ConnTimeout"
+        default:           return "evt=\(raw)"
         }
     }
 }
