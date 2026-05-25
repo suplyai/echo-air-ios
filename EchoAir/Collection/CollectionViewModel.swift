@@ -277,12 +277,21 @@ final class CollectionViewModel: ObservableObject {
                     // wire format uses null, not NaN (JSON rejects NaN
                     // and the backend expects an absent humidity).
                     humidity: reading.humidity.isNaN ? nil : Double(reading.humidity),
-                    // KBeacon utcTime is UInt32 *seconds*. Android
-                    // sends millis (Java/Kotlin convention) — same
-                    // here, ×1000. FLAGGED: ReadingDto.timestamp unit
-                    // is unverified against Android wire output;
-                    // confirm before mass rollout.
-                    timestamp: Int(reading.utcTime) * 1000
+                    // KBeacon `record.utcTime` is `UInt32` seconds
+                    // since Unix epoch — the wire format the backend
+                    // expects on `temperature_records[].timestamp`,
+                    // verbatim. Backend's `/api/echo-scan` clamps
+                    // values outside `(now − 90 days, now + 60 s)`
+                    // to `now + 60 s`, so a wrong unit here gets
+                    // silently rewritten to the upload moment. PR #5
+                    // originally multiplied by 1000 to convert to
+                    // Java-style millis on the assumption that the
+                    // backend matched the Android wire format; that
+                    // was wrong — confirmed 2026-05-25 by the Suply
+                    // backend engineer: backend expects SECONDS, not
+                    // ms, both on this iOS endpoint and on the
+                    // Android one. Pass `record.utcTime` directly.
+                    timestamp: Int(reading.utcTime)
                 )
             },
             deviceClockOffsetSeconds: Int(offsetSec),
