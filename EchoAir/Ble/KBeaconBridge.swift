@@ -250,18 +250,49 @@ extension KBeaconBridge: ConnStateDelegate {
     nonisolated func onConnStateChange(_ beacon: KBeacon, state: KBConnState, evt: KBConnEvtReason) {
         let stateRaw = state.rawValue
         let evtRaw = evt.rawValue
-        let stateStr = String(describing: state)
-        let evtStr = String(describing: evt)
+        let stateName = Self.stateName(rawValue: stateRaw)
+        let evtName = Self.evtName(rawValue: evtRaw)
         let macForLog = beacon.mac ?? "?"
-        BleDiagnosticScanner.log("bridge[\(macForLog)] onConnStateChange state=\(stateStr) evt=\(evtStr)")
+        BleDiagnosticScanner.log("bridge[\(macForLog)] onConnStateChange state=\(stateName)(\(stateRaw)) evt=\(evtName)(\(evtRaw))")
 
         Task { @MainActor in
             self.handleConnStateChange(
                 stateRaw: stateRaw,
                 evtRaw: evtRaw,
-                evtDescription: evtStr,
+                evtDescription: "\(evtName)(\(evtRaw))",
                 macForLog: macForLog
             )
+        }
+    }
+
+    /// Decode `KBConnState.rawValue` to its case name for the
+    /// diagnostic log. Verified against PR #19 evidence (state=1 →
+    /// `Connecting`, state=2 → `Disconnecting`); other names derived
+    /// from the SDK source. Plain `default:` (not `@unknown default`)
+    /// because KBConnState is `@objc` non-frozen and Swift's strict
+    /// exhaustiveness check would warn on @unknown coverage of
+    /// partial enums.
+    nonisolated static func stateName(rawValue raw: Int) -> String {
+        guard let state = KBConnState(rawValue: raw) else { return "raw" }
+        switch state {
+        case .Connecting:    return "Connecting"
+        case .Connected:     return "Connected"
+        case .Disconnecting: return "Disconnecting"
+        case .Disconnected:  return "Disconnected"
+        default:             return "rawUnknown"
+        }
+    }
+
+    /// Decode `KBConnEvtReason.rawValue` to its case name. Only the
+    /// SDK cases we've observed or expect are listed; anything else
+    /// falls through to `rawUnknown(N)`. Verified against PR #19
+    /// evidence (evt=0 → `ConnNull`, evt=2 → `ConnTimeout`).
+    nonisolated static func evtName(rawValue raw: Int) -> String {
+        guard let evt = KBConnEvtReason(rawValue: raw) else { return "raw" }
+        switch evt {
+        case .ConnNull:    return "ConnNull"
+        case .ConnTimeout: return "ConnTimeout"
+        default:           return "rawUnknown"
         }
     }
 

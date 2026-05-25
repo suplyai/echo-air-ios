@@ -119,114 +119,46 @@ final class KBeaconScanner: NSObject {
         }
         BleDiagnosticScanner.log("[\(mac)] findPeripheral OK; periph=\(matched.peripheral.identifier.uuidString.prefix(8)) rssi=\(matched.rssi)")
 
-        // 2. Cross-manager safety net — retrieve the peripheral via
-        //    the SDK's CBCentralManager so connect() satisfies
-        //    Apple's contract ("the peripheral must have been
-        //    discovered by THIS manager or retrieved via
-        //    retrievePeripherals / retrieveConnectedPeripherals").
-        //    `cbBeaconMgr` is `@objc public var` on KBeaconsMgr
-        //    (verified against the SDK source).
+        // 2. Construct the KBeacon and attach our scanner's peripheral
+        //    directly. Drops PR #15's retrievePeripherals + warmup
+        //    poll because PR #20 swapped KBeaconsMgr.cbBeaconMgr to
+        //    point at our CB — the SDK's connect path now runs through
+        //    the same CB that scanned the peripheral, no cross-manager
+        //    handoff required, no Apple-contract concern. Our matched
+        //    peripheral IS the peripheral the SDK will connect to.
         //
-        //    Brief poll-wait for the SDK's CB to reach `.poweredOn`
-        //    before calling retrievePeripherals (PR #15). The SDK's
-        //    CB was early-initialised in
-        //    `BleDiagnosticScanner.start(...)` so it normally
-        //    finishes powering up well before the first device
-        //    discovery completes; this wait is insurance for the
-        //    cold-path case where the very first advertisement
-        //    arrives faster than the SDK's CB state callback.
-        //    Calling retrievePeripherals on a `.unknown`-state CB
-        //    returns an empty array, which would force the
-        //    cross-manager-fallback path that Apple's connect()
-        //    contract doesn't guarantee will work. 100 ms × up to
-        //    10 attempts = 1 s ceiling; after that we proceed
-        //    regardless. On every device after the first, this
-        //    loop exits immediately because state is already
-        //    `.poweredOn`.
-        let sdkMgr = KBeaconsMgr.sharedBeaconManager.cbBeaconMgr
-        BleDiagnosticScanner.log("[\(mac)] sdk CB state pre-wait: \(Self.cbStateName(sdkMgr.state))")
-        var waitedMs = 0
-        for _ in 0..<10 {
-            if sdkMgr.state == .poweredOn { break }
-            try? await Task.sleep(nanoseconds: 100_000_000)    // 100 ms
-            waitedMs += 100
-        }
-        BleDiagnosticScanner.log("[\(mac)] sdk CB state post-wait: \(Self.cbStateName(sdkMgr.state)) (\(waitedMs)ms)")
-        //
-        //    If retrievePeripherals still returns empty after the
-        //    wait (peripheral not in iOS's cache, or the SDK's CB
-        //    is genuinely stuck), we fall back to our scanner's
-        //    CBPeripheral. That's undocumented territory and may
-        //    not work; if connect later times out from that
-        //    fallback path, the next step is the GATT-layer
-        //    rewrite flagged in PR #14.
-        let retrieved = sdkMgr.retrievePeripherals(withIdentifiers: [matched.peripheral.identifier])
-        let usingSdkRooted = retrieved.first != nil
-        let sdkPeripheral = retrieved.first ?? matched.peripheral
-        BleDiagnosticScanner.log("[\(mac)] retrievePeripherals: \(retrieved.count) result(s); using \(usingSdkRooted ? "SDK-ROOTED" : "FALLBACK (raw scanner peripheral)")")
-        if usingSdkRooted, let sdkP = retrieved.first {
-            BleDiagnosticScanner.log("[\(mac)]   SDK peripheral state=\(Self.peripheralStateName(sdkP.state)) sameIdentifier=\(sdkP.identifier == matched.peripheral.identifier)")
-        }
-
-        // 3. Construct the KBeacon and run the same init sequence the
-        //    SDK's own didDiscover would have run on a successful
-        //    parse:
+        //    Run the same init sequence the SDK's own didDiscover
+        //    would have run on a successful parse:
         //      (a) attach2Device — sets the KBeacon as the
         //          peripheral's delegate and stores the manager ref
         //      (b) parseAdvPacket — populates name + rssi + the
         //          internal mAdvPacketMgr's per-advType packets,
         //          including the System packet whose macAddress is
         //          what `KBeacon.mac` returns via fallback path 1
-        //    Calling both keeps the KBeacon in the same internal
-        //    state the SDK's connect / GATT-read code expects.
         let beacon = KBeacon()
         beacon.attach2Device(
-            peripheral: sdkPeripheral,
+            peripheral: matched.peripheral,
             beaconMgr: KBeaconsMgr.sharedBeaconManager
         )
         let rssiInt8: Int8 = Int8(clamping: matched.rssi)
         let parsed = beacon.parseAdvPacket(
             advData: matched.advertisementData,
             rssi: rssiInt8,
-            uuid: sdkPeripheral.identifier.uuidString
+            uuid: matched.peripheral.identifier.uuidString
         )
         BleDiagnosticScanner.log("[\(mac)] attach2Device done; parseAdvPacket=\(parsed)")
 
-        // 4. Register in the SDK's public `beacons` dict by uuid.
-        //    Some SDK paths consult this dict; keeping it populated
-        //    mirrors what the SDK's own didDiscover does after a
-        //    successful parseAdvPacket. `@objc public var beacons`
-        //    is a public mutable dict on KBeaconsMgr.
-        let uuidString = sdkPeripheral.identifier.uuidString
+        // 3. Register in the SDK's public `beacons` dict by uuid.
+        //    Required: KBeaconsMgr.didConnect (called via our
+        //    forwarding from BleDiagnosticScanner) looks up the
+        //    KBeacon here. `@objc public var beacons` is a public
+        //    mutable dict on KBeaconsMgr.
+        let uuidString = matched.peripheral.identifier.uuidString
         if KBeaconsMgr.sharedBeaconManager.beacons[uuidString] == nil {
             KBeaconsMgr.sharedBeaconManager.beacons[uuidString] = beacon
         }
 
         BleDiagnosticScanner.log("[\(mac)] discover() returning KBeacon to orchestrator")
         return beacon
-    }
-
-    // MARK: - Diagnostic helpers (temporary; removed with diagnostic-cleanup PR)
-
-    fileprivate static func cbStateName(_ state: CBManagerState) -> String {
-        switch state {
-        case .unknown:      return ".unknown"
-        case .resetting:    return ".resetting"
-        case .unsupported:  return ".unsupported"
-        case .unauthorized: return ".unauthorized"
-        case .poweredOff:   return ".poweredOff"
-        case .poweredOn:    return ".poweredOn"
-        @unknown default:   return ".raw\(state.rawValue)"
-        }
-    }
-
-    fileprivate static func peripheralStateName(_ state: CBPeripheralState) -> String {
-        switch state {
-        case .disconnected:  return ".disconnected"
-        case .connecting:    return ".connecting"
-        case .connected:     return ".connected"
-        case .disconnecting: return ".disconnecting"
-        @unknown default:    return ".raw\(state.rawValue)"
-        }
     }
 }

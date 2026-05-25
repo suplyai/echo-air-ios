@@ -225,7 +225,27 @@ final class BleDiagnosticScanner: NSObject, ObservableObject {
         if central == nil {
             state = .waitingForRadio
             central = CBCentralManager(delegate: self, queue: nil)
-        } else if let central, central.state == .poweredOn {
+        }
+        // Hand our CBCentralManager to the SDK so its connect path
+        // (KBeacon.connectEnhanced → cbCentral.connect) runs through
+        // the SAME CB that scanned the peripheral. This is the core
+        // fix for the cross-manager-connect silent-no-op surfaced by
+        // PR #19's diagnostic log: iOS dispatches didConnect to the
+        // CB that called connect(); if that CB never scanned the
+        // peripheral, the connect silently no-ops. With this swap,
+        // it's our CB doing both the scan and the connect, so iOS
+        // dispatches didConnect to OUR delegate (this class). We
+        // forward didConnect / didDisconnectPeripheral /
+        // didFailToConnect to KBeaconsMgr below so the SDK's state
+        // machine, auth handshake, and sensor reads proceed normally
+        // — they just operate on our CB instead of the SDK's
+        // original. `cbBeaconMgr` is `@objc public var` on
+        // KBeaconsMgr, verified settable against the SDK source.
+        if let ourCb = central {
+            KBeaconsMgr.sharedBeaconManager.cbBeaconMgr = ourCb
+            BleDiagnosticScanner.log("BleDiagnosticScanner.start: swapped KBeaconsMgr.cbBeaconMgr → our CBCentralManager")
+        }
+        if let central, central.state == .poweredOn {
             beginScan(on: central)
         }
     }
@@ -568,5 +588,83 @@ extension BleDiagnosticScanner: CBCentralManagerDelegate {
                 advertisementData: shim.dict
             )
         }
+    }
+
+    // MARK: - Connect-event forwarding to KBeaconsMgr
+    //
+    // After PR #20's cbBeaconMgr swap, iOS dispatches these
+    // CBCentralManagerDelegate callbacks to US (our CB's delegate)
+    // rather than to KBeaconsMgr (whose own original CB is now
+    // orphaned). Forward them to KBeaconsMgr's handlers so the SDK's
+    // state machine for the KBeacon advances exactly as if the SDK
+    // had been driving the central directly. KBeaconsMgr.didConnect /
+    // didDisconnect look up the KBeacon in `beacons[uuid]` (we
+    // populate that in KBeaconScanner.discover) and call
+    // `handleCentralBLEEvent` on it, which kicks off service
+    // discovery → characteristic discovery → KBAuthHandler password
+    // handshake → onConnStateChange(.Connected).
+    //
+    // Shim pattern same as `didDiscover` above: CBPeripheral and
+    // CBCentralManager aren't Sendable; capture in an @unchecked
+    // Sendable struct before the actor hop. SDK's didDisconnect
+    // ignores its `error:` parameter (verified against source), so we
+    // pass nil rather than try to ferry a non-Sendable Error across
+    // the hop. SDK doesn't implement `didFailToConnect` — KBeacon's
+    // own connectingTimer catches it at 20s and fires
+    // onConnStateChange(.Disconnecting, .ConnTimeout) via closeBeacon.
+
+    nonisolated func centralManager(
+        _ central: CBCentralManager,
+        didConnect peripheral: CBPeripheral
+    ) {
+        let identifier = peripheral.identifier.uuidString
+        BleDiagnosticScanner.log("iOS didConnect[\(identifier.prefix(8))] — forwarding to KBeaconsMgr")
+        struct ConnectShim: @unchecked Sendable {
+            let central: CBCentralManager
+            let peripheral: CBPeripheral
+        }
+        let shim = ConnectShim(central: central, peripheral: peripheral)
+        Task { @MainActor in
+            KBeaconsMgr.sharedBeaconManager.centralManager(
+                shim.central,
+                didConnect: shim.peripheral
+            )
+        }
+    }
+
+    nonisolated func centralManager(
+        _ central: CBCentralManager,
+        didDisconnectPeripheral peripheral: CBPeripheral,
+        error: Error?
+    ) {
+        let identifier = peripheral.identifier.uuidString
+        let errStr = error.map { String(describing: $0) } ?? "nil"
+        BleDiagnosticScanner.log("iOS didDisconnect[\(identifier.prefix(8))] err=\(errStr) — forwarding to KBeaconsMgr")
+        struct DisconnectShim: @unchecked Sendable {
+            let central: CBCentralManager
+            let peripheral: CBPeripheral
+        }
+        let shim = DisconnectShim(central: central, peripheral: peripheral)
+        Task { @MainActor in
+            KBeaconsMgr.sharedBeaconManager.centralManager(
+                shim.central,
+                didDisconnectPeripheral: shim.peripheral,
+                error: nil    // SDK's handler ignores this param
+            )
+        }
+    }
+
+    nonisolated func centralManager(
+        _ central: CBCentralManager,
+        didFailToConnect peripheral: CBPeripheral,
+        error: Error?
+    ) {
+        let identifier = peripheral.identifier.uuidString
+        let errStr = error.map { String(describing: $0) } ?? "nil"
+        BleDiagnosticScanner.log("iOS didFailToConnect[\(identifier.prefix(8))] err=\(errStr) — KBeacon connectingTimer (20s) will surface as Disconnecting/ConnTimeout")
+        // SDK doesn't implement didFailToConnect — let the KBeacon's
+        // own connectingTimer (now firing correctly on main runloop
+        // per PR #19's @MainActor fix) surface the failure via
+        // closeBeacon → onConnStateChange(.Disconnecting, .ConnTimeout).
     }
 }
