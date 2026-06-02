@@ -653,6 +653,86 @@
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続に失敗しました" } }
       }
     },
+    "collection_state_searching_active" : {
+      "comment" : "Sub-line under the device id on the Collection screen while the row is in `.searching`. Ellipsis conveys active progress; distinct from collection_state_searching (pill label) so the active sub-line can read with motion-feel while the older static label stays available for accessibility composition.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Searching…" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Buscando…" } },
+        "zh" : { "stringUnit" : { "state" : "translated", "value" : "搜索中…" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "検索中…" } }
+      }
+    },
+    "collection_state_connecting_active" : {
+      "comment" : "Sub-line under the device id on the Collection screen while the row is in `.connecting`.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Connecting…" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Conectando…" } },
+        "zh" : { "stringUnit" : { "state" : "translated", "value" : "连接中…" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "接続中…" } }
+      }
+    },
+    "collection_state_reading_active" : {
+      "comment" : "Sub-line under the device id on the Collection screen while the row is in `.reading`. The longest single phase per device (30 s – 2 min). Copy is user-meaningful (`temperature history`) rather than technical (`sensor data`) per UX approval point Q4 — Suply ECHO is a forensic-record product.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Reading temperature history…" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Leyendo historial de temperatura…" } },
+        "zh" : { "stringUnit" : { "state" : "translated", "value" : "读取温度历史中…" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "温度履歴を読み取り中…" } }
+      }
+    },
+    "collection_state_uploading_active" : {
+      "comment" : "Sub-line under the device id on the Collection screen while the row is in `.uploading` to the Suply backend.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Uploading to Suply…" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Subiendo a Suply…" } },
+        "zh" : { "stringUnit" : { "state" : "translated", "value" : "上传到 Suply…" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "Suply にアップロード中…" } }
+      }
+    },
+    "collection_state_missing_active" : {
+      "comment" : "Sub-line under the device id on the Collection screen when discovery timed out (`.missing`). Mirrors the existing collection_state_missing pill label; kept as a separate key so we can tune the wording independently from the older pill copy without disturbing accessibility composition.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Not detected" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "No detectado" } },
+        "zh" : { "stringUnit" : { "state" : "translated", "value" : "未检测到" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "検出されません" } }
+      }
+    },
+    "collection_progress_n_of_m_active" : {
+      "comment" : "Header caption while collection is in progress, identifying which device the orchestrator is currently working on. %1$lld = active device's 1-based ordinal, %2$lld = total devices on the shipment. Plain format string (no plural variations) — values change every device boundary and CLDR plural variations would be identical across one/other in every locale.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Collecting device %1$lld of %2$lld" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Recolectando dispositivo %1$lld de %2$lld" } },
+        "zh" : { "stringUnit" : { "state" : "translated", "value" : "正在收集第 %1$lld 个设备 / 共 %2$lld 个" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "デバイス %1$lld / %2$lld を収集中" } }
+      }
+    },
+    "collection_progress_complete" : {
+      "comment" : "Header caption shown when every device on the shipment collected successfully (`vm.phase == .finished` and all `.collected`). %1$lld = total device count on the shipment.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "All %1$lld devices collected" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Todos los %1$lld dispositivos recolectados" } },
+        "zh" : { "stringUnit" : { "state" : "translated", "value" : "已收集全部 %1$lld 个设备" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "全 %1$lld 台のデバイスを収集完了" } }
+      }
+    },
+    "collection_row_retry_active" : {
+      "comment" : "Trailing badge on a `.failed` device row mid-retry (before the next attempt fires). %1$lld = the attempt number that just failed (1-indexed), %2$lld = maxAttempts (currently hardcoded to 3 in the orchestrator). Distinct from collection_row_retry — the older key is the unnumbered Retry label; this one carries the attempt counter for the new active-state sub-line UI.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Retry %1$lld/%2$lld" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Reintento %1$lld/%2$lld" } },
+        "zh" : { "stringUnit" : { "state" : "translated", "value" : "重试 %1$lld/%2$lld" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "再試行 %1$lld/%2$lld" } }
+      }
+    },
     "collection_state_syncing_with_percent" : {
       "comment" : "%1$lld = integer percent. Trailing %% is a literal percent sign.",
       "extractionState" : "manual",
